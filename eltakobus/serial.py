@@ -35,6 +35,11 @@ from .util import AddressExpression, b2s
 
 class RS485SerialInterfaceV2(BusInterface, threading.Thread):
 
+    # Seconds the worker waits after a round that neither read nor sent anything.
+    # The OS buffers incoming bytes in the meantime, so the wait only adds latency:
+    # 5 ms is about two ESP2 telegrams at 57600 baud.
+    READ_INTERVAL = 0.005
+
     class ReceiverQueue():
         def __init__(self, receive: queue.Queue, mutex: threading.Lock):
             self._receive = receive
@@ -351,7 +356,10 @@ class RS485SerialInterfaceV2(BusInterface, threading.Thread):
                     # The parser owns framing and resynchronisation. Echo
                     # suppression remains a transport policy and therefore
                     # operates on the validated raw frame before prettifying.
-                    for raw_message in self._frame_parser.feed(self.__serial.read_all()):
+                    # For a socket:// url pyserial reports at most one waiting byte, so
+                    # a telegram can take several rounds.
+                    data = self.__serial.read_all()
+                    for raw_message in self._frame_parser.feed(data):
                         if self._consume_echo(raw_message):
                             continue
                         parsed_msg = prettify(ESP2Message.parse(raw_message))
@@ -381,7 +389,8 @@ class RS485SerialInterfaceV2(BusInterface, threading.Thread):
                         self.log.exception("Serial receive callback failed")
 
                 # required to not utilize the whole CPU power
-                time.sleep(.00001)
+                if not data and not sent_count:
+                    time.sleep(self.READ_INTERVAL)
                 
 
             except (serial.SerialException, IOError) as e:
