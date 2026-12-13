@@ -33,6 +33,7 @@ class FakeSerialPort:
         self._lock = threading.Lock()
         self._on_write = on_write
         self.fail_reads = threading.Event()
+        self.reads = 0
         self.writes = []
         self.closed = False
 
@@ -47,6 +48,7 @@ class FakeSerialPort:
             self.fail_reads.clear()
             raise serial.SerialException("simulated serial interface disappearance")
         with self._lock:
+            self.reads += 1
             data = bytes(self._incoming)
             self._incoming.clear()
             return data
@@ -108,6 +110,24 @@ class TestRS485SerialInterfaceV2(unittest.TestCase):
 
         self.assertFalse(bus.is_alive())
         self.assertTrue(fake.closed)
+
+    def test_idle_worker_does_not_spin_on_the_serial_port(self):
+        """Without traffic the worker reads the port once per READ_INTERVAL."""
+        fake = FakeSerialPort()
+        with patch("eltakobus.serial.serial.serial_for_url", return_value=fake):
+            bus = RS485SerialInterfaceV2(
+                "fake://bus", disabled_echotest=True, auto_reconnect=False
+            )
+            bus.start()
+            self.assertTrue(bus.is_serial_connected.wait(1))
+            reads_before = fake.reads
+            time.sleep(0.2)
+            idle_reads = fake.reads - reads_before
+            bus.stop()
+            bus.join(1)
+
+        # One read per READ_INTERVAL, with room for a slow test machine.
+        self.assertLess(idle_reads, 2 * 0.2 / RS485SerialInterfaceV2.READ_INTERVAL)
 
     def test_optional_metrics_cover_successful_io_and_status(self):
         """Metrics are opt-in and count only successful fake-port handoffs."""

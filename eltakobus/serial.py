@@ -35,6 +35,11 @@ from .util import AddressExpression, b2s
 
 class RS485SerialInterfaceV2(BusInterface, threading.Thread):
 
+    # Seconds the worker waits between two rounds of reading the port and sending
+    # queued telegrams. The OS buffers incoming bytes in the meantime, so the
+    # interval only adds latency: 5 ms is about two ESP2 telegrams at 57600 baud.
+    READ_INTERVAL = 0.005
+
     class ReceiverQueue():
         def __init__(self, receive: queue.Queue, mutex: threading.Lock):
             self._receive = receive
@@ -381,7 +386,7 @@ class RS485SerialInterfaceV2(BusInterface, threading.Thread):
                         self.log.exception("Serial receive callback failed")
 
                 # required to not utilize the whole CPU power
-                time.sleep(.00001)
+                time.sleep(self.READ_INTERVAL)
                 
 
             except (serial.SerialException, IOError) as e:
