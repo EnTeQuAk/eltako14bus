@@ -11,6 +11,7 @@ import asyncio
 import logging
 import queue
 import serial
+import socket
 import threading
 import time
 import unittest
@@ -33,6 +34,7 @@ class FakeSerialPort:
         self._lock = threading.Lock()
         self._on_write = on_write
         self.fail_reads = threading.Event()
+        self.reads = 0
         self.writes = []
         self.closed = False
 
@@ -47,6 +49,7 @@ class FakeSerialPort:
             self.fail_reads.clear()
             raise serial.SerialException("simulated serial interface disappearance")
         with self._lock:
+            self.reads += 1
             data = bytes(self._incoming)
             self._incoming.clear()
             return data
@@ -108,6 +111,48 @@ class TestRS485SerialInterfaceV2(unittest.TestCase):
 
         self.assertFalse(bus.is_alive())
         self.assertTrue(fake.closed)
+
+    def test_idle_worker_does_not_spin_on_the_serial_port(self):
+        """Without traffic the worker reads the port once per READ_INTERVAL."""
+        fake = FakeSerialPort()
+        with patch("eltakobus.serial.serial.serial_for_url", return_value=fake):
+            bus = RS485SerialInterfaceV2(
+                "fake://bus", disabled_echotest=True, auto_reconnect=False
+            )
+            bus.start()
+            self.assertTrue(bus.is_serial_connected.wait(1))
+            reads_before = fake.reads
+            time.sleep(0.2)
+            idle_reads = fake.reads - reads_before
+            bus.stop()
+            bus.join(1)
+
+        # About 40 reads at 5 ms. A worker that spins reads thousands of times.
+        self.assertGreater(idle_reads, 0)
+        self.assertLess(idle_reads, 100)
+
+    def test_burst_over_a_socket_url_is_read_without_pausing(self):
+        """pyserial reports at most one waiting byte for a socket:// url."""
+        server = socket.create_server(("127.0.0.1", 0))
+        server.settimeout(1)
+        self.addCleanup(server.close)
+        received = queue.Queue()
+        bus = RS485SerialInterfaceV2(
+            "socket://127.0.0.1:%d" % server.getsockname()[1],
+            callback=received.put, disabled_echotest=True, auto_reconnect=False,
+        )
+        bus.start()
+        self.addCleanup(bus.join, 1)
+        self.addCleanup(bus.stop)
+        connection, _ = server.accept()
+        self.addCleanup(connection.close)
+
+        start = time.monotonic()
+        connection.sendall(regular_4bs().serialize() * 50)
+        for _ in range(50):
+            received.get(timeout=5)
+
+        self.assertLess(time.monotonic() - start, 0.5)
 
     def test_optional_metrics_cover_successful_io_and_status(self):
         """Metrics are opt-in and count only successful fake-port handoffs."""

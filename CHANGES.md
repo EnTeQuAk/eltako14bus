@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- The `RS485SerialInterfaceV2` worker now waits 5 ms after a round that
+  neither read nor sent anything, instead of 10 µs after every round. The
+  short wait kept a good part of a CPU core busy even on a quiet bus.
+
 ## 2.0.9 — 2026-12-10
 
 - Added an explicit `A5_10_06.encode_priority_command()` API. Thermostat
